@@ -22,9 +22,15 @@ TEST_PROTOCOL := build/test_protocol
 $(TEST_PROTOCOL): tests/test_protocol.cpp build/protocol.o | build
 	$(CXX) $(CXXFLAGS) tests/test_protocol.cpp build/protocol.o -o $@
 
+TEST_NUMERIC := build/test_numeric
+
+$(TEST_NUMERIC): tests/test_numeric.cpp build/numeric.o | build
+	$(CXX) $(CXXFLAGS) tests/test_numeric.cpp build/numeric.o -o $@
+
 # Every test runs under `timeout` so a hang is reported as a failure.
-test: all $(TEST_PROTOCOL)
+test: all $(TEST_PROTOCOL) $(TEST_NUMERIC)
 	timeout 60 ./$(TEST_PROTOCOL)
+	timeout 60 ./$(TEST_NUMERIC)
 	@# TODO (later steps): stage unit tests + end-to-end test against a Python reference
 
 clean:
