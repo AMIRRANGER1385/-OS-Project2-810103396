@@ -18,7 +18,7 @@ build:
 	mkdir -p build
 
 LIB_OBJECTS := $(filter-out build/main.o,$(OBJECTS))
-TESTS := build/test_protocol build/test_numeric build/test_cli
+TESTS := build/test_protocol build/test_numeric build/test_cli build/test_stages
 
 # build/test_<name> is built from tests/test_<name>.cpp + every module except main.o
 build/test_%: tests/test_%.cpp $(LIB_OBJECTS) | build
