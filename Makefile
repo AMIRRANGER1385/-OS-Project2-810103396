@@ -17,9 +17,15 @@ build/%.o: src/%.cpp | build
 build:
 	mkdir -p build
 
-test: all
-	@echo "TODO: add automated tests to this target" >&2
-	@exit 1
+TEST_PROTOCOL := build/test_protocol
+
+$(TEST_PROTOCOL): tests/test_protocol.cpp build/protocol.o | build
+	$(CXX) $(CXXFLAGS) tests/test_protocol.cpp build/protocol.o -o $@
+
+# Every test runs under `timeout` so a hang is reported as a failure.
+test: all $(TEST_PROTOCOL)
+	timeout 60 ./$(TEST_PROTOCOL)
+	@# TODO (later steps): stage unit tests + end-to-end test against a Python reference
 
 clean:
 	rm -rf build $(TARGET)
