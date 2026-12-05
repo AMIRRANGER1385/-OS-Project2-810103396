@@ -236,10 +236,144 @@ static void test_stage2() {
     CHECK(r.stage_exit != 0 && !r.frames.empty() && as_error(r.frames.back(), e));
 }
 
+// =============================== Stage 3 ===================================
+static Run run_s3(const std::function<void(int)>& feed, std::size_t w, unsigned c) {
+    return run_stage(feed, [=](int in, int out) { return run_stage3(in, out, w, c); });
+}
+
+// deterministic "normalised" test data in [0,1] plus an outlier mask
+static void make_row(std::size_t n, unsigned seed, std::vector<double>& v, std::vector<std::uint8_t>& m) {
+    v.resize(n);
+    m.resize(n);
+    unsigned s = seed * 2654435761u + 12345u;
+    for (std::size_t i = 0; i < n; ++i) {
+        s = s * 1664525u + 1013904223u;
+        v[i] = static_cast<double>((s >> 8) & 0xFFFF) / 65535.0;
+        m[i] = ((s >> 4) % 5 == 0) ? 1 : 0;  // ~20% outliers, often consecutive
+    }
+}
+
+// what the answer must be, computed window by window with the pure function
+static std::vector<std::vector<double>> expected_chunks(const std::vector<double>& v,
+                                                        const std::vector<std::uint8_t>& m, std::size_t w) {
+    std::vector<std::vector<double>> out;
+    for (std::size_t j = 0; j < v.size() / w; ++j) out.push_back(num::repair_window(&v[j * w], &m[j * w], w));
+    return out;
+}
+
+static void check_row_result(const Frame& f, std::uint64_t seq, const std::vector<std::vector<double>>& want) {
+    RowResult rr; std::string e;
+    CHECK(f.type == MsgType::RowResult && decode_row_result(f.payload, rr, e));
+    CHECK(rr.sequence == seq && rr.chunks.size() == want.size());
+    bool same = rr.chunks.size() == want.size();
+    for (std::size_t j = 0; same && j < want.size(); ++j) same = (rr.chunks[j] == want[j]);
+    CHECK(same);
+}
+
+static void test_stage3() {
+    std::uint64_t n; ErrorMsg e;
+
+    // several rows: partial tail dropped, n < W, n == W, multiple of W; C = 1..4
+    for (unsigned c = 1; c <= 4; ++c) {
+        const std::size_t w = 4;
+        const std::size_t lens[] = {3, 4, 5, 8, 19, 23, 40};  // 19 = 4 windows + 3 dropped
+        Run r = run_s3(
+            [&](int fd) {
+                std::string e2;
+                for (std::size_t i = 0; i < 7; ++i) {
+                    std::vector<double> v; std::vector<std::uint8_t> m;
+                    make_row(lens[i], static_cast<unsigned>(i), v, m);
+                    send_arr(fd, i, v, m);
+                }
+                send_done(fd, 7, e2);
+            },
+            w, c);
+        CHECK(r.stage_exit == 0 && r.end == IoResult::CleanEof && r.frames.size() == 8);
+        if (r.frames.size() == 8) {
+            for (std::size_t i = 0; i < 7; ++i) {
+                std::vector<double> v; std::vector<std::uint8_t> m;
+                make_row(lens[i], static_cast<unsigned>(i), v, m);
+                check_row_result(r.frames[i], i, expected_chunks(v, m, w));
+            }
+            CHECK(as_done(r.frames[7], n) && n == 7);
+        }
+    }
+
+    // K = 0: no worker, but the row still gets a result with zero chunks
+    Run r = run_s3([](int fd) { std::string e2; send_arr(fd, 0, {0.1, 0.2, 0.3}, {0, 1, 0}); send_done(fd, 1, e2); }, 4, 4);
+    CHECK(r.stage_exit == 0 && r.frames.size() == 2);
+    if (r.frames.size() == 2) check_row_result(r.frames[0], 0, {});
+
+    // spec example through the whole stage: window [0.10 0.90 0.80 0.40], mask 0110
+    r = run_s3([](int fd) { std::string e2; send_arr(fd, 0, {0.10, 0.90, 0.80, 0.40}, {0, 1, 1, 0}); send_done(fd, 1, e2); }, 4, 2);
+    {
+        RowResult rr; std::string e2;
+        CHECK(r.frames.size() == 2 && decode_row_result(r.frames[0].payload, rr, e2) && rr.chunks.size() == 1);
+        if (rr.chunks.size() == 1)
+            CHECK(near(rr.chunks[0][0], 0.10) && near(rr.chunks[0][1], 0.25) && near(rr.chunks[0][2], 0.25) && near(rr.chunks[0][3], 0.40));
+    }
+
+    // window isolation: a healthy value in the NEXT window must not repair this one
+    r = run_s3([](int fd) { std::string e2; send_arr(fd, 0, {9, 9, 0.7, 0.7}, {1, 1, 0, 0}); send_done(fd, 1, e2); }, 2, 4);
+    {
+        RowResult rr; std::string e2;
+        CHECK(r.frames.size() == 2 && decode_row_result(r.frames[0].payload, rr, e2) && rr.chunks.size() == 2);
+        if (rr.chunks.size() == 2) CHECK(rr.chunks[0] == std::vector<double>({0.0, 0.0}) && rr.chunks[1] == std::vector<double>({0.7, 0.7}));
+    }
+
+    // many windows (1000) with W = 2, C = 4 and C = 1
+    for (unsigned c : {4u, 1u}) {
+        std::vector<double> v; std::vector<std::uint8_t> m;
+        make_row(2001, 77, v, m);
+        r = run_s3([&](int fd) { std::string e2; send_arr(fd, 0, v, m); send_done(fd, 1, e2); }, 2, c);
+        CHECK(r.stage_exit == 0 && r.frames.size() == 2);
+        if (r.frames.size() == 2) check_row_result(r.frames[0], 0, expected_chunks(v, m, 2));
+    }
+
+    // LARGE replies (> pipe capacity): default W, 100000 samples => 2 workers, 353 KB each
+    {
+        std::vector<double> v; std::vector<std::uint8_t> m;
+        make_row(100000, 5, v, m);
+        std::vector<double> v2; std::vector<std::uint8_t> m2;
+        make_row(88200, 6, v2, m2);
+        r = run_s3(
+            [&](int fd) {
+                std::string e2;
+                send_arr(fd, 0, v, m);
+                send_arr(fd, 1, v2, m2);
+                send_done(fd, 2, e2);
+            },
+            44100, 4);
+        CHECK(r.stage_exit == 0 && r.frames.size() == 3);
+        if (r.frames.size() == 3) {
+            check_row_result(r.frames[0], 0, expected_chunks(v, m, 44100));
+            check_row_result(r.frames[1], 1, expected_chunks(v2, m2, 44100));
+            CHECK(as_done(r.frames[2], n) && n == 2);
+        }
+    }
+
+    // zero rows
+    r = run_s3([](int fd) { std::string e2; send_done(fd, 0, e2); }, 4, 4);
+    CHECK(r.stage_exit == 0 && r.frames.size() == 1 && as_done(r.frames[0], n) && n == 0);
+
+    // upstream Error forwarded; EOF without Done; wrong order; wrong count; extra data
+    r = run_s3([](int fd) { std::string e2; send_arr(fd, 0, {0.1, 0.2}, {0, 0}); send_error(fd, kErrInput, "line 3: bad", e2); }, 2, 2);
+    CHECK(r.stage_exit != 0 && !r.frames.empty() && as_error(r.frames.back(), e) && e.code == kErrInput && e.text == "line 3: bad");
+    r = run_s3([](int fd) { send_arr(fd, 0, {0.1, 0.2}, {0, 0}); }, 2, 2);
+    CHECK(r.stage_exit != 0 && !r.frames.empty() && as_error(r.frames.back(), e));
+    r = run_s3([](int fd) { send_arr(fd, 3, {0.1, 0.2}, {0, 0}); }, 2, 2);
+    CHECK(r.stage_exit != 0 && !r.frames.empty() && as_error(r.frames.back(), e));
+    r = run_s3([](int fd) { std::string e2; send_done(fd, 9, e2); }, 2, 2);
+    CHECK(r.stage_exit != 0 && !r.frames.empty() && as_error(r.frames.back(), e));
+    r = run_s3([](int fd) { std::string e2; send_done(fd, 0, e2); send_done(fd, 0, e2); }, 2, 2);
+    CHECK(r.stage_exit != 0);
+}
+
 int main() {
     signal(SIGPIPE, SIG_IGN);
     std::printf("stage1\n"); test_stage1();
     std::printf("stage2\n"); test_stage2();
+    std::printf("stage3\n"); test_stage3();
     std::printf("stages: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
