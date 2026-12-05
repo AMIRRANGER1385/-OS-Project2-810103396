@@ -4,7 +4,7 @@ TARGET := os_project2
 SOURCES := $(wildcard src/*.cpp)
 OBJECTS := $(patsubst src/%.cpp,build/%.o,$(SOURCES))
 
-.PHONY: all test clean
+.PHONY: all test clean experiments
 
 all: $(TARGET)
 
@@ -28,6 +28,16 @@ build/test_%: tests/test_%.cpp $(LIB_OBJECTS) | build
 test: all $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; timeout 120 ./$$t; done
 	@echo "== tests/e2e.py"; python3 tests/e2e.py
+
+EXP_SRC := $(wildcard experiments/*.cpp)
+EXP_BIN := $(patsubst experiments/%.cpp,build/exp_%,$(EXP_SRC))
+
+build/exp_%: experiments/%.cpp | build
+	$(CXX) $(CXXFLAGS) $< -o $@
+
+# the three OS experiments; each one is wrapped in `timeout` as well
+experiments: $(EXP_BIN)
+	@set -e; for e in $(EXP_BIN); do echo "== $$e"; timeout 20 ./$$e; done
 
 clean:
 	rm -rf build $(TARGET)
