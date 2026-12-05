@@ -28,6 +28,7 @@ build/test_%: tests/test_%.cpp $(LIB_OBJECTS) | build
 test: all $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; timeout 120 ./$$t; done
 	@echo "== tests/e2e.py"; python3 tests/e2e.py
+	@echo "== tests/e2e_resources.py"; python3 tests/e2e_resources.py
 
 EXP_SRC := $(wildcard experiments/*.cpp)
 EXP_BIN := $(patsubst experiments/%.cpp,build/exp_%,$(EXP_SRC))
