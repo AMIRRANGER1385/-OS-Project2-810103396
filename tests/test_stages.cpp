@@ -369,11 +369,40 @@ static void test_stage3() {
     CHECK(r.stage_exit != 0);
 }
 
+// ----------------- downstream reader vanished (EPIPE, SIGPIPE ignored) -----------------
+// Every stage must fail with a NORMAL non-zero exit (not die from a signal, not hang).
+static void test_reader_gone() {
+    std::string dir = make_tmp_dir();
+    std::string file = write_file(dir, "r.txt", "1 2 3 4 5 6 7 8\n1 2 3 4 5 6 7 8\n");
+    for (int which = 1; which <= 3; ++which) {
+        int pin[2], pout[2];
+        if (pipe(pin) != 0 || pipe(pout) != 0) std::exit(2);
+        std::string e;
+        if (which == 1) send_path(pin[1], file, e);
+        else {
+            send_arr(pin[1], 0, {0.1, 0.5, 0.2, 0.9, 0.3, 0.4, 0.8, 0.7}, {0, 0, 0, 0, 0, 0, 0, 0});
+            send_done(pin[1], 1, e);
+        }
+        close(pin[1]);
+        close(pout[0]);  // nobody reads the output any more
+        pid_t pid = fork();
+        if (pid == 0) {
+            int rc = which == 1 ? run_stage1(pin[0], pout[1]) : which == 2 ? run_stage2(pin[0], pout[1]) : run_stage3(pin[0], pout[1], 4, 2);
+            _exit(rc == 0 ? 0 : 1);
+        }
+        close(pin[0]); close(pout[1]);
+        int st = 0;
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+    }
+}
+
 int main() {
     signal(SIGPIPE, SIG_IGN);
     std::printf("stage1\n"); test_stage1();
     std::printf("stage2\n"); test_stage2();
     std::printf("stage3\n"); test_stage3();
+    std::printf("reader_gone\n"); test_reader_gone();
     std::printf("stages: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
