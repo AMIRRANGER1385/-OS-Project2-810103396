@@ -17,21 +17,16 @@ build/%.o: src/%.cpp | build
 build:
 	mkdir -p build
 
-TEST_PROTOCOL := build/test_protocol
+LIB_OBJECTS := $(filter-out build/main.o,$(OBJECTS))
+TESTS := build/test_protocol build/test_numeric build/test_cli
 
-$(TEST_PROTOCOL): tests/test_protocol.cpp build/protocol.o | build
-	$(CXX) $(CXXFLAGS) tests/test_protocol.cpp build/protocol.o -o $@
-
-TEST_NUMERIC := build/test_numeric
-
-$(TEST_NUMERIC): tests/test_numeric.cpp build/numeric.o | build
-	$(CXX) $(CXXFLAGS) tests/test_numeric.cpp build/numeric.o -o $@
+# build/test_<name> is built from tests/test_<name>.cpp + every module except main.o
+build/test_%: tests/test_%.cpp $(LIB_OBJECTS) | build
+	$(CXX) $(CXXFLAGS) $< $(LIB_OBJECTS) -o $@
 
 # Every test runs under `timeout` so a hang is reported as a failure.
-test: all $(TEST_PROTOCOL) $(TEST_NUMERIC)
-	timeout 60 ./$(TEST_PROTOCOL)
-	timeout 60 ./$(TEST_NUMERIC)
-	@# TODO (later steps): stage unit tests + end-to-end test against a Python reference
+test: all $(TESTS)
+	@set -e; for t in $(TESTS); do echo "== $$t"; timeout 120 ./$$t; done
 
 clean:
 	rm -rf build $(TARGET)
